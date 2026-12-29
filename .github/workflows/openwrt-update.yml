@@ -1,0 +1,432 @@
+
+name: Mirror OpenWrt ARM64 + AMD64 to Google Drive
+
+on:
+  # 🎯 支持 GitHub Actions 页面手动运行
+  workflow_dispatch:
+
+  # 📅 每周日 UTC 18:00 自动运行
+#  schedule:
+#    - cron: '0 18 * * 0'
+
+jobs:
+  mirror-and-upload:
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # 1️⃣ 🧹 清理 Runner 磁盘空间
+      - name: Free Disk Space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+
+      # 2️⃣ 📦 安装下载、压缩和网络检测工具
+      - name: Install Dependencies
+        run: |
+          set -e
+
+          sudo apt-get update
+          sudo apt-get install -y wget zstd curl python3
+
+          echo "=================================="
+          echo "📦 工具安装完成"
+          echo "=================================="
+
+      # 3️⃣ 🌐 检测公网 IP 和下载速度
+      - name: Public IP & Network Speed Test
+        run: |
+          set -euo pipefail
+
+          echo "=================================="
+          echo "🌐 正在检测 Runner 公网 IP"
+          echo "=================================="
+
+          PUBLIC_IP=$(curl -4 -fsSL --max-time 15 \
+            https://api.ipify.org)
+
+          echo "🌍 Public IPv4: $PUBLIC_IP"
+
+          echo "=================================="
+          echo "🚀 正在测试公网下载速度"
+          echo "=================================="
+
+          SPEED_RESULT=$(curl -4 -fsSL \
+            --max-time 90 \
+            -o /dev/null \
+            -w '%{size_download} %{time_total}' \
+            'https://speed.cloudflare.com/__down?bytes=25000000')
+
+          read -r BYTES SECONDS < <(echo "$SPEED_RESULT")
+
+          python3 - "$BYTES" "$SECONDS" <<'PY'
+          import sys
+
+          size = float(sys.argv[1])
+          elapsed = float(sys.argv[2])
+
+          if elapsed <= 0 or size <= 0:
+              raise SystemExit("Speed test failed")
+
+          mbps = size * 8 / elapsed / 1_000_000
+          print(f"📥 测试下载量: {size / 1024 / 1024:.2f} MB")
+          print(f"⏱️ 测试耗时: {elapsed:.2f} 秒")
+          print(f"🚀 公网下载速度: {mbps:.2f} Mbps")
+          print(f"🚀 公网下载速度: {mbps / 8:.2f} MB/s")
+          PY
+
+          echo "=================================="
+          echo "⏱️ 开始记录本次备份总耗时"
+          echo "=================================="
+
+          echo "BACKUP_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      # 4️⃣ 💽 下载前检查磁盘空间
+      - name: Check Initial Disk Space
+        run: |
+          echo "=================================="
+          echo "💽 Runner 当前磁盘空间"
+          echo "=================================="
+
+          df -h "$GITHUB_WORKSPACE"
+
+      # 5️⃣ 📥 下载 ARM64 + AMD64 两套官方软件源
+      - name: Download OpenWrt Repositories
+        run: |
+          set -euo pipefail
+
+          VER="25.12.6"
+          BASE="https://downloads.openwrt.org/releases/${VER}"
+
+          ROOT="$GITHUB_WORKSPACE/openwrt-mirror"
+
+          mkdir -p "$ROOT"
+
+          # ⏱️ 只计算软件源下载时间
+          DOWNLOAD_START=$(date +%s%N)
+
+          # 📥 通用镜像下载函数
+          mirror() {
+            local URL="$1"
+
+            echo ""
+            echo "=================================="
+            echo "📥 正在下载:"
+            echo "$URL"
+            echo "=================================="
+
+            wget \
+              --mirror \
+              --no-parent \
+              --no-host-directories \
+              --reject="index.html*" \
+              --tries=5 \
+              --timeout=30 \
+              --waitretry=2 \
+              --directory-prefix="$ROOT" \
+              "$URL"
+          }
+
+          # ==================================
+          # 🟢 ARM64 架构
+          # ==================================
+
+          echo ""
+          echo "🟢========== ARM64 TARGET =========="
+
+          mirror "${BASE}/targets/armsr/armv8/packages/"
+          mirror "${BASE}/targets/armsr/armv8/kmods/"
+
+          echo ""
+          echo "🟢========== ARM64 PACKAGES =========="
+
+          for repo in base luci packages routing telephony video; do
+            mirror "${BASE}/packages/aarch64_generic/${repo}/"
+          done
+
+          # ==================================
+          # 🔵 AMD64 / x86-64 架构
+          # ==================================
+
+          echo ""
+          echo "🔵========== AMD64 TARGET =========="
+
+          mirror "${BASE}/targets/x86/64/packages/"
+          mirror "${BASE}/targets/x86/64/kmods/"
+
+          echo ""
+          echo "🔵========== AMD64 PACKAGES =========="
+
+          for repo in base luci packages routing telephony video; do
+            mirror "${BASE}/packages/x86_64/${repo}/"
+          done
+
+          # ⏱️ 下载结束，停止下载计时
+          DOWNLOAD_END=$(date +%s%N)
+
+          DOWNLOAD_SECONDS=$(
+            awk "BEGIN {
+              printf \"%.2f\", ($DOWNLOAD_END - $DOWNLOAD_START) / 1000000000
+            }"
+          )
+
+          echo "DOWNLOAD_SECONDS=$DOWNLOAD_SECONDS" >> "$GITHUB_ENV"
+
+          echo ""
+          echo "=================================="
+          echo "🎉 双架构软件下载完成"
+          echo "=================================="
+
+          echo "⏱️ 下载耗时: ${DOWNLOAD_SECONDS} 秒"
+
+          du -sh "$ROOT"
+
+      # 6️⃣ 📊 分别统计两个架构的下载容量
+      - name: Show Architecture Sizes
+        run: |
+          ROOT="openwrt-mirror/releases/25.12.6"
+
+          echo "=================================="
+          echo "🟢 ARM64 下载容量"
+          echo "=================================="
+
+          du -sh "$ROOT/targets/armsr"
+          du -sh "$ROOT/packages/aarch64_generic"
+
+          echo ""
+          echo "=================================="
+          echo "🔵 AMD64 下载容量"
+          echo "=================================="
+
+          du -sh "$ROOT/targets/x86"
+          du -sh "$ROOT/packages/x86_64"
+
+          echo ""
+          echo "=================================="
+          echo "📦 总镜像容量"
+          echo "=================================="
+
+          du -sh openwrt-mirror
+
+      # 7️⃣ 💽 下载后检查剩余磁盘空间
+      - name: Check Remaining Disk Space
+        run: |
+          echo "=================================="
+          echo "💽 下载完成后的磁盘空间"
+          echo "=================================="
+
+          df -h "$GITHUB_WORKSPACE"
+
+      # 8️⃣ 🔍 检查 14 个主要 APK 软件源索引
+      - name: Verify APK Repository Indexes
+        run: |
+          set -euo pipefail
+
+          ROOT="openwrt-mirror/releases/25.12.6"
+
+          DIRS=(
+            targets/armsr/armv8/packages
+            packages/aarch64_generic/base
+            packages/aarch64_generic/luci
+            packages/aarch64_generic/packages
+            packages/aarch64_generic/routing
+            packages/aarch64_generic/telephony
+            packages/aarch64_generic/video
+
+            targets/x86/64/packages
+            packages/x86_64/base
+            packages/x86_64/luci
+            packages/x86_64/packages
+            packages/x86_64/routing
+            packages/x86_64/telephony
+            packages/x86_64/video
+          )
+
+          echo "=================================="
+          echo "🔍 开始检查 packages.adb"
+          echo "=================================="
+
+          for dir in "${DIRS[@]}"; do
+            if [ ! -s "$ROOT/$dir/packages.adb" ]; then
+              echo "❌ 索引缺失: $dir"
+              exit 1
+            fi
+
+            echo "✅ 索引正常: $dir"
+          done
+
+          # 🔍 检查两个架构的 kmods 索引
+          for arch in armsr/armv8 x86/64; do
+
+            KMOD_DIR="$ROOT/targets/$arch/kmods"
+
+            if ! find "$KMOD_DIR" \
+              -type f -name packages.adb -print -quit \
+              | grep -q .; then
+
+              echo "❌ kmods 索引缺失: $arch"
+              exit 1
+            fi
+
+            echo "✅ kmods 索引正常: $arch"
+          done
+
+          echo ""
+          echo "🎉 所有 APK 索引检查通过"
+
+      # 9️⃣ ⚡ 安装 rclone
+      - name: Install Rclone
+        run: |
+          set -e
+
+          curl https://rclone.org/install.sh | sudo bash
+
+          rclone version
+
+      # 🔟 ⚙️ 配置 Google Drive 授权
+      - name: Setup Google Drive
+        env:
+          RCLONE_SECRET_DATA: ${{ secrets.GOOGLE_FEADXUS_DRIVE }}
+        run: |
+          set -e
+
+          mkdir -p ~/.config/rclone
+
+          printf '%s\n' "$RCLONE_SECRET_DATA" \
+            > ~/.config/rclone/rclone.conf
+
+          chmod 600 ~/.config/rclone/rclone.conf
+
+          echo "=================================="
+          echo "☁️ Google Drive Remote"
+          echo "=================================="
+
+          rclone listremotes
+
+          rclone lsd FEADXUS-Google-Drive:
+
+      # 1️⃣1️⃣ ☁️ 创建 Google Drive 备份目录
+      - name: Create Google Drive Directory
+        run: |
+          set -e
+
+          rclone mkdir \
+            FEADXUS-Google-Drive:/OpenWrt-Mirror
+
+      # 1️⃣2️⃣ 🚀 流式压缩并直接上传 Google Drive
+      - name: Compress & Stream Upload
+        run: |
+          set -euo pipefail
+
+          DATE_TAG=$(date -u +%Y%m%d-%H%M%S)
+
+          ARCHIVE="openwrt-25.12.6-arm64-amd64-${DATE_TAG}.tar.zst"
+
+          REMOTE_FILE="FEADXUS-Google-Drive:/OpenWrt-Mirror/${ARCHIVE}"
+
+          echo "=================================="
+          echo "📦 开始流式压缩"
+          echo "☁️ 直接上传 Google Drive"
+          echo "=================================="
+
+          echo "📁 文件名称: $ARCHIVE"
+
+          # 🚀 不生成本地压缩包
+          # tar 输出 -> zstd 压缩 -> rclone 直接上传
+          tar -cf - openwrt-mirror/ \
+            | zstd -T2 -3 \
+            | rclone rcat "$REMOTE_FILE" \
+                --stats 10s \
+                --stats-one-line
+
+          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+          echo "REMOTE_FILE=$REMOTE_FILE" >> "$GITHUB_ENV"
+
+          echo ""
+          echo "🎉 流式上传完成"
+
+      # 1️⃣3️⃣ 🔍 检查 Google Drive 文件
+      - name: Verify Google Drive Upload
+        run: |
+          set -euo pipefail
+
+          echo "=================================="
+          echo "☁️ Google Drive 文件列表"
+          echo "=================================="
+
+          rclone lsf FEADXUS-Google-Drive:/OpenWrt-Mirror/
+
+          echo ""
+          echo "=================================="
+          echo "🔍 检查本次上传文件"
+          echo "=================================="
+
+          REMOTE_INFO=$(
+            rclone lsjson "$REMOTE_FILE" --stat
+          )
+
+          REMOTE_SIZE=$(
+            python3 -c \
+              'import json,sys; print(json.load(sys.stdin)["Size"])' \
+              <<< "$REMOTE_INFO"
+          )
+
+          echo "📦 远端文件: $ARCHIVE"
+          echo "💾 远端大小: $REMOTE_SIZE bytes"
+
+          if [ "$REMOTE_SIZE" -le 0 ]; then
+            echo "❌ 远端文件大小异常"
+            exit 1
+          fi
+
+          echo "✅ Google Drive 文件存在，大小检查通过"
+
+      # 1️⃣4️⃣ 📊 输出最终统计报告
+      - name: Final Backup Report
+        if: always()
+        run: |
+          echo ""
+          echo "=========================================="
+          echo "       🎉 OpenWrt 双架构备份报告"
+          echo "=========================================="
+
+          echo "🟢 ARM64: armsr/armv8"
+          echo "🔵 AMD64: x86/64"
+          echo "📦 OpenWrt: 25.12.6"
+
+          echo ""
+          echo "⏱️ 软件源下载耗时:"
+          echo "${DOWNLOAD_SECONDS:-未完成} 秒"
+
+          echo ""
+          echo "📁 上传文件:"
+          echo "${ARCHIVE:-尚未生成}"
+
+          echo ""
+          echo "☁️ Google Drive:"
+          echo "FEADXUS-Google-Drive:/OpenWrt-Mirror/"
+
+          echo ""
+          echo "⏱️ 本次备份总耗时:"
+
+          if [ -n "${BACKUP_START:-}" ]; then
+            NOW=$(date +%s)
+            TOTAL=$((NOW - BACKUP_START))
+
+            printf '%02d小时 %02d分钟 %02d秒\n' \
+              $((TOTAL / 3600)) \
+              $(((TOTAL % 3600) / 60)) \
+              $((TOTAL % 60))
+          else
+            echo "未能计算"
+          fi
+
+          echo ""
+          echo "=========================================="
+          echo "       📝 任务执行结束"
+          echo "=========================================="
