@@ -37,40 +37,82 @@ jobs:
 
       # 3️⃣ 🌐 检测公网 IP 和下载速度
       - name: Public IP & Network Speed Test
+        continue-on-error: true
         run: |
-          set -euo pipefail
+          set -uo pipefail
 
           echo "=================================="
           echo "🌐 正在检测 Runner 公网 IP"
           echo "=================================="
 
-          PUBLIC_IP=$(curl -4 -fsSL --max-time 15 \
-            https://api.ipify.org)
-          echo "🌍 Public IPv4: $PUBLIC_IP"
+          PUBLIC_IP=$(curl -4 -fsSL \
+            --connect-timeout 10 \
+            --max-time 20 \
+            https://api.ipify.org || true)
 
+          if [ -n "$PUBLIC_IP" ]; then
+            echo "🌍 Public IPv4: $PUBLIC_IP"
+          else
+            echo "⚠️ 公网 IP 检测失败"
+          fi
+
+          echo ""
           echo "=================================="
           echo "🚀 正在测试公网下载速度"
           echo "=================================="
 
-          SPEED_RESULT=$(curl -4 -fsSL \
-            --max-time 90 \
-            -o /dev/null \
-            -w '%{size_download} %{time_total}' \
-            'https://speed.cloudflare.com/__down?bytes=25000000')
-          read -r BYTES SECONDS < <(echo "$SPEED_RESULT")
-          python3 - "$BYTES" "$SECONDS" <<'PY'
+          SPEED_URLS=(
+            "https://speed.cloudflare.com/__down?bytes=25000000"
+            "https://proof.ovh.net/files/10Mb.dat"
+          )
+          SPEED_OK=0
+          for URL in "${SPEED_URLS[@]}"; do
+            echo ""
+            echo "📥 测试地址: $URL"
+            SPEED_RESULT=$(curl -4 -fsSL \
+              --connect-timeout 15 \
+              --max-time 90 \
+              --retry 1 \
+              --retry-delay 2 \
+              -o /dev/null \
+              -w '%{size_download} %{time_total}' \
+              "$URL" 2>/dev/null || true)
+            if [ -z "$SPEED_RESULT" ]; then
+              echo "⚠️ 当前测速服务器连接失败"
+              continue
+            fi
+            read -r BYTES SECONDS <<< "$SPEED_RESULT"
+            if python3 - "$BYTES" "$SECONDS" <<'PY'
           import sys
-          size = float(sys.argv[1])
-          elapsed = float(sys.argv[2])
-          if elapsed <= 0 or size <= 0:
-              raise SystemExit("Speed test failed")
-          mbps = size * 8 / elapsed / 1_000_000
-          print(f"📥 测试下载量: {size / 1024 / 1024:.2f} MB")
-          print(f"⏱️ 测试耗时: {elapsed:.2f} 秒")
-          print(f"🚀 公网下载速度: {mbps:.2f} Mbps")
-          print(f"🚀 公网下载速度: {mbps / 8:.2f} MB/s")
-          PY
+          try:
+              size = float(sys.argv[1])
+              elapsed = float(sys.argv[2])
+              if size <= 0 or elapsed <= 0:
+                  raise ValueError()
+              mbps = size * 8 / elapsed / 1_000_000
+              print(f"📥 测试下载量: {size / 1024 / 1024:.2f} MB")
+              print(f"⏱️ 测试耗时: {elapsed:.2f} 秒")
+              print(f"🚀 公网下载速度: {mbps:.2f} Mbps")
+              print(f"🚀 公网下载速度: {mbps / 8:.2f} MB/s")
 
+          except (ValueError, IndexError):
+              sys.exit(1)
+          PY
+            then
+              SPEED_OK=1
+              break
+            fi
+            echo "⚠️ 测速结果异常,尝试备用服务器"
+          done
+          echo ""
+          if [ "$SPEED_OK" -eq 1 ]; then
+            echo "✅ 公网下载测速完成"
+          else
+            echo "⚠️ 所有测速服务器均不可用"
+            echo "⚠️ 不影响后续 OpenWrt 镜像备份"
+          fi
+
+          echo ""
           echo "=================================="
           echo "⏱️ 开始记录本次备份总耗时"
           echo "=================================="
