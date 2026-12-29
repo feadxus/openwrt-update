@@ -75,27 +75,31 @@ jobs:
               --retry 1 \
               --retry-delay 2 \
               -o /dev/null \
-              -w '%{size_download} %{time_total}' \
+              -w '%{http_code} %{size_download} %{time_total}' \
               "$URL" 2>/dev/null || true)
             if [ -z "$SPEED_RESULT" ]; then
               echo "⚠️ 当前测速服务器连接失败"
               continue
             fi
-            read -r BYTES SECONDS <<< "$SPEED_RESULT"
-            if python3 - "$BYTES" "$SECONDS" <<'PY'
+            read -r HTTP_CODE BYTES ELAPSED <<< "$SPEED_RESULT"
+            if [ "$HTTP_CODE" != "200" ]; then
+              echo "⚠️ HTTP 状态异常: $HTTP_CODE"
+              continue
+            fi
+            if python3 - "$BYTES" "$ELAPSED" <<'PY'
           import sys
           try:
               size = float(sys.argv[1])
               elapsed = float(sys.argv[2])
               if size <= 0 or elapsed <= 0:
-                  raise ValueError()
+                  raise ValueError("无效的下载量或耗时")
               mbps = size * 8 / elapsed / 1_000_000
               print(f"📥 测试下载量: {size / 1024 / 1024:.2f} MB")
               print(f"⏱️ 测试耗时: {elapsed:.2f} 秒")
               print(f"🚀 公网下载速度: {mbps:.2f} Mbps")
               print(f"🚀 公网下载速度: {mbps / 8:.2f} MB/s")
-
-          except (ValueError, IndexError):
+          except (ValueError, IndexError) as e:
+              print(f"❌ 测速结果异常: {e}")
               sys.exit(1)
           PY
             then
