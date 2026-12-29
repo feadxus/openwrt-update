@@ -314,7 +314,7 @@ jobs:
       # 🔟 ⚙️ 配置 Google Drive 授权
       - name: Setup Google Drive
         env:
-          RCLONE_SECRET_DATA: ${{ secrets.GOOGLE_FEADXUS_DRIVE }}
+          RCLONE_SECRET_DATA: ${{ secrets.GOOGLE_FSXEDX_DRIVE }}
         run: |
           set -e
           mkdir -p ~/.config/rclone
@@ -337,34 +337,104 @@ jobs:
           rclone mkdir \
             FEADXUS-Google-Drive:/OpenWrt-Mirror
 
-      # 1️⃣2️⃣ 🚀 流式压缩并直接上传 Google Drive
-      - name: Compress & Stream Upload
+      # 1️⃣2️⃣ 🗜️ 本地压缩
+      - name: Compress OpenWrt Mirror
         run: |
           set -euo pipefail
+
           DATE_TAG=$(date -u +%Y%m%d-%H%M%S)
           ARCHIVE="openwrt-25.12.6-arm64-amd64-${DATE_TAG}.tar.zst"
-          REMOTE_FILE="FEADXUS-Google-Drive:/OpenWrt-Mirror/${ARCHIVE}"
+
+          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+          echo "REMOTE_FILE=FEADXUS-Google-Drive:/OpenWrt-Mirror/$ARCHIVE" >> "$GITHUB_ENV"
 
           echo "=================================="
-          echo "📦 开始流式压缩"
-          echo "☁️ 直接上传 Google Drive"
+          echo "📦 开始本地压缩"
           echo "=================================="
 
           echo "📁 文件名称: $ARCHIVE"
 
-          # 🚀 不生成本地压缩包
-          # tar 输出 -> zstd 压缩 -> rclone 直接上传
-          tar -cf - openwrt-mirror/ \
-            | zstd -T2 -3 \
-            | rclone rcat "$REMOTE_FILE" \
-                --stats 10s \
-                --stats-one-line
+          echo ""
+          echo "💽 检查可用磁盘空间"
 
-          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
-          echo "REMOTE_FILE=$REMOTE_FILE" >> "$GITHUB_ENV"
+          SOURCE_SIZE=$(du -sb openwrt-mirror | awk '{print $1}')
+          FREE_SIZE=$(df -PB1 . | awk 'NR==2 {print $4}')
+
+          echo "源文件大小: $SOURCE_SIZE bytes"
+          echo "可用空间: $FREE_SIZE bytes"
+
+          if [ "$FREE_SIZE" -lt "$((SOURCE_SIZE + 1073741824))" ]; then
+            echo "❌ 磁盘空间不足,至少需要源文件大小加 1GB"
+            exit 1
+          fi
 
           echo ""
-          echo "🎉 流式上传完成"
+          echo "=================================="
+          echo "🗜️ 开始 ZSTD 压缩"
+          echo "=================================="
+
+          tar -cf - openwrt-mirror/ \
+            | zstd -T2 -3 -o "$ARCHIVE"
+
+          echo "=================================="
+          echo "🔍 检查压缩文件完整性"
+          echo "=================================="
+
+          zstd -t "$ARCHIVE"
+
+          echo ""
+          echo "=================================="
+          echo "✅ 压缩文件完整性检查通过"
+          echo "=================================="
+
+          ls -lh "$ARCHIVE"
+
+      # 1️⃣3️⃣ ☁️ 上传 Google Drive
+      - name: Upload to Google Drive
+        run: |
+          set -euo pipefail
+
+          echo "=================================="
+          echo "☁️ 开始上传 Google Drive"
+          echo "=================================="
+
+          echo "📁 文件: $ARCHIVE"
+          echo "☁️ 目标: $REMOTE_FILE"
+
+          if [ ! -s "$ARCHIVE" ]; then
+            echo "❌ 本地压缩文件不存在或为空"
+            exit 1
+          fi
+
+          echo ""
+          echo "🔍 再次检查压缩文件完整性"
+          zstd -t "$ARCHIVE"
+
+          echo ""
+          echo "=================================="
+          echo "🚀 开始上传"
+          echo "=================================="
+
+          rclone copyto \
+            "$ARCHIVE" \
+            "$REMOTE_FILE" \
+            --transfers 1 \
+            --checkers 2 \
+            --tpslimit 4 \
+            --tpslimit-burst 1 \
+            --drive-chunk-size 64M \
+            --retries 8 \
+            --retries-sleep 1m \
+            --low-level-retries 10 \
+            --stats 10s \
+            --stats-one-line \
+            --log-level INFO \
+            --progress
+
+          echo ""
+          echo "=================================="
+          echo "🎉 Google Drive 上传完成"
+          echo "=================================="
 
       # 1️⃣3️⃣ 🔍 检查 Google Drive 文件
       - name: Verify Google Drive Upload
@@ -372,15 +442,10 @@ jobs:
           set -euo pipefail
 
           echo "=================================="
-          echo "☁️ Google Drive 文件列表"
+          echo "🔍 验证 Google Drive 文件"
           echo "=================================="
 
-          rclone lsf FEADXUS-Google-Drive:/OpenWrt-Mirror/
-
-          echo ""
-          echo "=================================="
-          echo "🔍 检查本次上传文件"
-          echo "=================================="
+          LOCAL_SIZE=$(stat -c%s "$ARCHIVE")
 
           REMOTE_INFO=$(
             rclone lsjson "$REMOTE_FILE" --stat
@@ -392,15 +457,24 @@ jobs:
               <<< "$REMOTE_INFO"
           )
 
-          echo "📦 远端文件: $ARCHIVE"
-          echo "💾 远端大小: $REMOTE_SIZE bytes"
+          echo "📦 文件: $ARCHIVE"
+          echo "💽 本地大小: $LOCAL_SIZE bytes"
+          echo "☁️ 远端大小: $REMOTE_SIZE bytes"
 
-          if [ "$REMOTE_SIZE" -le 0 ]; then
-            echo "❌ 远端文件大小异常"
+          if [ "$LOCAL_SIZE" -ne "$REMOTE_SIZE" ]; then
+            echo "❌ 上传文件大小不一致"
             exit 1
           fi
 
-          echo "✅ Google Drive 文件存在,大小检查通过"
+          if [ "$REMOTE_SIZE" -le 0 ]; then
+            echo "❌ 远端文件为空"
+            exit 1
+          fi
+
+          echo ""
+          echo "=================================="
+          echo "✅ 文件大小验证通过"
+          echo "=================================="
 
       # 1️⃣4️⃣ 📊 输出最终统计报告
       - name: Final Backup Report
