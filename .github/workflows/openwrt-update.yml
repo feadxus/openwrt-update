@@ -1,6 +1,4 @@
-
 name: Mirror OpenWrt ARM64 + AMD64 to Google Drive
-
 on:
   # 🎯 支持 GitHub Actions 页面手动运行
   workflow_dispatch:
@@ -12,7 +10,6 @@ on:
 jobs:
   mirror-and-upload:
     runs-on: ubuntu-latest
-
     steps:
 
       # 1️⃣ 🧹 清理 Runner 磁盘空间
@@ -49,7 +46,6 @@ jobs:
 
           PUBLIC_IP=$(curl -4 -fsSL --max-time 15 \
             https://api.ipify.org)
-
           echo "🌍 Public IPv4: $PUBLIC_IP"
 
           echo "=================================="
@@ -61,18 +57,13 @@ jobs:
             -o /dev/null \
             -w '%{size_download} %{time_total}' \
             'https://speed.cloudflare.com/__down?bytes=25000000')
-
           read -r BYTES SECONDS < <(echo "$SPEED_RESULT")
-
           python3 - "$BYTES" "$SECONDS" <<'PY'
           import sys
-
           size = float(sys.argv[1])
           elapsed = float(sys.argv[2])
-
           if elapsed <= 0 or size <= 0:
               raise SystemExit("Speed test failed")
-
           mbps = size * 8 / elapsed / 1_000_000
           print(f"📥 测试下载量: {size / 1024 / 1024:.2f} MB")
           print(f"⏱️ 测试耗时: {elapsed:.2f} 秒")
@@ -99,12 +90,9 @@ jobs:
       - name: Download OpenWrt Repositories
         run: |
           set -euo pipefail
-
           VER="25.12.6"
           BASE="https://downloads.openwrt.org/releases/${VER}"
-
           ROOT="$GITHUB_WORKSPACE/openwrt-mirror"
-
           mkdir -p "$ROOT"
 
           # ⏱️ 只计算软件源下载时间
@@ -166,7 +154,7 @@ jobs:
             mirror "${BASE}/packages/x86_64/${repo}/"
           done
 
-          # ⏱️ 下载结束，停止下载计时
+          # ⏱️ 下载结束,停止下载计时
           DOWNLOAD_END=$(date +%s%N)
 
           DOWNLOAD_SECONDS=$(
@@ -174,7 +162,6 @@ jobs:
               printf \"%.2f\", ($DOWNLOAD_END - $DOWNLOAD_START) / 1000000000
             }"
           )
-
           echo "DOWNLOAD_SECONDS=$DOWNLOAD_SECONDS" >> "$GITHUB_ENV"
 
           echo ""
@@ -183,7 +170,6 @@ jobs:
           echo "=================================="
 
           echo "⏱️ 下载耗时: ${DOWNLOAD_SECONDS} 秒"
-
           du -sh "$ROOT"
 
       # 6️⃣ 📊 分别统计两个架构的下载容量
@@ -226,9 +212,7 @@ jobs:
       - name: Verify APK Repository Indexes
         run: |
           set -euo pipefail
-
           ROOT="openwrt-mirror/releases/25.12.6"
-
           DIRS=(
             targets/armsr/armv8/packages
             packages/aarch64_generic/base
@@ -262,30 +246,23 @@ jobs:
 
           # 🔍 检查两个架构的 kmods 索引
           for arch in armsr/armv8 x86/64; do
-
             KMOD_DIR="$ROOT/targets/$arch/kmods"
-
             if ! find "$KMOD_DIR" \
               -type f -name packages.adb -print -quit \
               | grep -q .; then
-
               echo "❌ kmods 索引缺失: $arch"
               exit 1
             fi
-
             echo "✅ kmods 索引正常: $arch"
           done
-
           echo ""
           echo "🎉 所有 APK 索引检查通过"
 
-      # 9️⃣ ⚡ 安装 rclone
+      # 9️⃣ ⚡️ 安装 rclone
       - name: Install Rclone
         run: |
           set -e
-
           curl https://rclone.org/install.sh | sudo bash
-
           rclone version
 
       # 🔟 ⚙️ 配置 Google Drive 授权
@@ -294,12 +271,9 @@ jobs:
           RCLONE_SECRET_DATA: ${{ secrets.GOOGLE_FEADXUS_DRIVE }}
         run: |
           set -e
-
           mkdir -p ~/.config/rclone
-
           printf '%s\n' "$RCLONE_SECRET_DATA" \
             > ~/.config/rclone/rclone.conf
-
           chmod 600 ~/.config/rclone/rclone.conf
 
           echo "=================================="
@@ -307,7 +281,6 @@ jobs:
           echo "=================================="
 
           rclone listremotes
-
           rclone lsd FEADXUS-Google-Drive:
 
       # 1️⃣1️⃣ ☁️ 创建 Google Drive 备份目录
@@ -322,11 +295,8 @@ jobs:
       - name: Compress & Stream Upload
         run: |
           set -euo pipefail
-
           DATE_TAG=$(date -u +%Y%m%d-%H%M%S)
-
           ARCHIVE="openwrt-25.12.6-arm64-amd64-${DATE_TAG}.tar.zst"
-
           REMOTE_FILE="FEADXUS-Google-Drive:/OpenWrt-Mirror/${ARCHIVE}"
 
           echo "=================================="
@@ -384,7 +354,7 @@ jobs:
             exit 1
           fi
 
-          echo "✅ Google Drive 文件存在，大小检查通过"
+          echo "✅ Google Drive 文件存在,大小检查通过"
 
       # 1️⃣4️⃣ 📊 输出最终统计报告
       - name: Final Backup Report
@@ -417,7 +387,6 @@ jobs:
           if [ -n "${BACKUP_START:-}" ]; then
             NOW=$(date +%s)
             TOTAL=$((NOW - BACKUP_START))
-
             printf '%02d小时 %02d分钟 %02d秒\n' \
               $((TOTAL / 3600)) \
               $(((TOTAL % 3600) / 60)) \
